@@ -1,0 +1,4 @@
+configuration:
+  sms_enabled:
+    name: SMS-Funktionen
+    description: "SMS abrufen, lokal speichern und versenden sowie SMS-Automationen erlauben. Versand kann Kosten verursachen. Änderungen erfordern einen Neustart der App."

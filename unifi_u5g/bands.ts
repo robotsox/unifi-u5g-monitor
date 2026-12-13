@@ -13,7 +13,9 @@ import { exec } from "./ssh-jump.js";
 const list = z.array(z.number().int().min(1).max(255)).max(255)
   .transform(ns => [...new Set(ns)].sort((a,b) => a-b));
 const profile = z.object({
-  mode: z.string().regex(/^(?:auto|(?:5gnr|lte|wcdma|gsm|umts|tdscdma)(?:,(?:5gnr|lte|wcdma|gsm|umts|tdscdma)){0,6})$/),
+  // The modem may return an empty default or additional RATs. Preserve its
+  // value for rollback only. User-selected modes remain restricted in target.
+  mode: z.string().max(120).regex(/^[a-zA-Z0-9_,. +:/-]*$/).refine(v=>!/\d{8}/.test(v)),
   lte: list, sa: list, nsa: list,
 }).strict();
 type Profile = z.infer<typeof profile>;
@@ -41,7 +43,8 @@ class Notice extends Error {}
 function fail(message:string):never { throw new Notice(message); }
 const digest = (v:unknown)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 function same(a:Profile,b:Profile) {
-  return a.mode === b.mode && a.lte.join() === b.lte.join() &&
+  const normalized = (s:string)=>s.toLowerCase().split(",").map(t=>t.trim()).sort().join(",");
+  return normalized(a.mode) === normalized(b.mode) && a.lte.join() === b.lte.join() &&
     (a.mode === "lte" || (a.sa.join() === b.sa.join() && a.nsa.join() === b.nsa.join()));
 }
 function numbers(value:unknown):number[] {
@@ -52,9 +55,9 @@ function numbers(value:unknown):number[] {
 }
 export function decode(r:Result):Profile {
   if (typeof r.mode !== "string" || !Object.hasOwn(r,"lte_band")) fail("Keine vollständigen Funkparameter vom Modem.");
-  const p = profile.safeParse({mode:r.mode.toLowerCase().replace(/\s/g,""), lte:numbers(r.lte_band),
+  const p = profile.safeParse({mode:r.mode, lte:numbers(r.lte_band),
     sa:numbers(r.nr5g_sa_band), nsa:numbers(r.nr5g_nsa_band)});
-  if (!p.success) fail("Unbekannter Funkmodus. Die App hat keine Bänder geändert.");
+  if (!p.success) fail("Ungültiges Modusformat. Die App hat keine Bänder geändert.");
   return p.data;
 }
 export function encode(p:Profile) {

@@ -1,3 +1,8 @@
+## 0.4.0-4
+
+- Bandwahl auch bei erweiterten oder leeren Modusangaben des U5G Max auslesen. Die App sichert den gemeldeten Modus unverändert für die Wiederherstellung.
+- Weiterhin sind nur **LTE + 5G** und **Nur LTE** als neue Profile wählbar.
+
 ## 0.4.0-3
 
 - Neuer Reiter **Bänder** für U5G Max mit getrennter Auswahl für LTE, 5G NSA und 5G SA.

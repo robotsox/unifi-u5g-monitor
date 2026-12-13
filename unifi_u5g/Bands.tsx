@@ -12,8 +12,8 @@ type Snapshot = {
 }
 const presets={lte:[1,3,7,8,20,28,32],nr:[1,3,7,8,20,28,78]}
 const sort=(ns:number[])=>[...new Set(ns)].sort((a,b)=>a-b)
-const labels=(ns:number[],prefix:string)=>ns.map(n=>prefix+n).join(' · ') || '—'
-const mode=(p:Profile)=>p.mode==='lte'?'Nur LTE':p.mode==='5gnr,lte'?'LTE + 5G':p.mode.toUpperCase()
+const labels=(ns:number[],prefix:string)=>ns.map(n=>prefix+n).join(' · ') || 'Keine Bandliste gemeldet'
+const mode=(p:Profile)=>p.mode==='lte'?'Nur LTE':p.mode==='5gnr,lte'?'LTE + 5G':p.mode.toUpperCase()||'Keine Vorgabe'
 function Summary({p}:{p:Profile}) {
   return <dl className="bf-list">{[['Modus',mode(p)],['LTE',labels(p.lte,'B')],['5G SA',p.mode==='lte'?'Aus':labels(p.sa,'n')],['5G NSA',p.mode==='lte'?'Aus':labels(p.nsa,'n')]].map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
 }
@@ -131,6 +131,7 @@ export function Bands({status}:{status:Status|null}){
           <h2><ShieldCheck size={17}/> Am Modem eingestellt</h2>
           <p>Ausgelesen um {new Date(data.serverTime).toLocaleTimeString('de-DE')}. „Neu einlesen“ verwirft den Entwurf.</p>
           <Summary p={data.current}/>
+          {(!data.current.mode||!data.current.lte.length)&&<p>Das Modem meldet leere Vorgaben. Die App sichert diese Werte unverändert. Prüfe nach einer Wiederherstellung die Verbindung.</p>}
           <b className="bf-state">{trial?'Testphase':data.active?(data.matches?'Fixiert · stimmt überein':'Abweichung erkannt'):'Keine automatische Fixierung'}</b>
           {data.active&&!trial&&<><h2>Gespeichertes Profil</h2><Summary p={data.active}/><div className="bf-row"><button className="btn" disabled={busy||!online} onClick={()=>void load('check')}>Jetzt prüfen</button><button className="btn" disabled={busy||!online} onClick={()=>void load('stop')}>Fixierung stoppen</button></div></>}
         </section>

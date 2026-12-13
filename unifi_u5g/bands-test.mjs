@@ -18,6 +18,11 @@ assert.deepEqual(encode(p),{mode:'5gnr,lte',lte_band:'1,3',nr5g_sa_band:'1,78',n
 assert.deepEqual(decode({...encode(p),lte_band:'3, 1,3'}),p)
 assert.throws(()=>decode({...encode(p),lte_band:'1,junk'}))
 assert.throws(()=>decode({mode:'lte'}))
+for(const mode of ['','5gnr,lte,wcdma,cdma,evdo','LTE, 5GNR','NR5G:LTE']) {
+  const values={mode,lte_band:'',nr5g_sa_band:'',nr5g_nsa_band:''}
+  assert.deepEqual(encode(decode(values)),values)
+}
+for(const mode of ['8900000000000000000','abc\nxyz','abc;xyz']) assert.throws(()=>decode({...encode(p),mode}))
 let current=original, key='a'.repeat(64), rat='5G', now=1_900_000_000_000, mismatch=false
 const file=join(process.env.U5G_DATA_DIR,'mock.json')
 const writes=[],events=[]
@@ -34,7 +39,7 @@ async function act(action,choice,persistent=true,token){
 await m.tick()
 assert.equal(writes.length,0)
 const first=await m.run()
-for(const choice of [{...p,lte:[]},{...p,lte:[0]},{...p,nsa:[256]},{...p,sa:['78']},{...p,nsa:[56]},{...p,mode:'junk'},{...lte,sa:[1]}]){
+for(const choice of [{...p,lte:[]},{...p,lte:[0]},{...p,nsa:[256]},{...p,sa:['78']},{...p,nsa:[56]},{...p,mode:'junk'},{...p,mode:''},{...p,mode:'5gnr,lte,wcdma,cdma,evdo'},{...lte,sa:[1]}]){
   await assert.rejects(act('trial',choice))
 }
 await assert.rejects(m.run({action:'trial',token:first.token,choice:p,persistent:true}))
@@ -105,6 +110,15 @@ now+=121000
 await m.tick()
 assert.equal(writes.length,count+1)
 await act('restore')
+for(const mode of ['','5gnr,lte,wcdma,cdma,evdo']) {
+  const defaults={mode,lte:[],sa:[],nsa:[]}
+  current=defaults
+  await act('trial',p)
+  await act('undo')
+  assert.deepEqual(current,defaults)
+  await act('restore')
+}
+current=original
 const one=m.run()
 await assert.rejects(m.run(),/läuft bereits/)
 await one

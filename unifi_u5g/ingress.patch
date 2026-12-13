@@ -83,10 +83,14 @@ index 7e59ef7..60aba3f 100644
  }
  
 diff --git a/server/index.ts b/server/index.ts
-index 11e296e..1e1d129 100644
+index 11e296e..8d513f5 100644
 --- a/server/index.ts
 +++ b/server/index.ts
-@@ -4,7 +4,6 @@ import websocket from "@fastify/websocket";
+@@ -1,2 +1,3 @@
++import { registerBands } from "./bands.js";
+ import Fastify from "fastify";
+ import fastifyStatic from "@fastify/static";
+@@ -4,7 +5,6 @@ import websocket from "@fastify/websocket";
  import { existsSync, readFileSync } from "node:fs";
  import path from "node:path";
 -import { randomBytes } from "node:crypto";
@@ -95,13 +99,13 @@ index 11e296e..1e1d129 100644
 +import { config, publicConfig, rootDir, saveConfig, smsEnabled } from "./config.js";
  import {
    automationStats, cleanup, compact, createOutgoing, databaseStats, deleteSms, deleteTemplate, emitEvent as persistEvent, exportMetrics, exportSms, finishAttempt,
-@@ -51,4 +50,5 @@ function emitEvent(event: AppEvent) {
+@@ -51,4 +51,5 @@ function emitEvent(event: AppEvent) {
  
  async function sendSms(peer: string, text: string, source: "manual" | "automation" = "manual") {
 +  if (!smsEnabled) throw new Error("SMS disabled in Home Assistant");
    const message = createOutgoing(peer, text, source);
    updateOutgoing(message.id, "sending");
-@@ -66,9 +66,14 @@ const automationActions = { send: async (number: string, text: string) => {
+@@ -66,9 +67,14 @@ const automationActions = { send: async (number: string, text: string) => {
  } };
  
 -async function poll() {
@@ -118,14 +122,14 @@ index 11e296e..1e1d129 100644
 +    }
      status.sms = smsCounts();
      currentStatus = status;
-@@ -78,5 +83,5 @@ async function poll() {
+@@ -78,5 +84,5 @@ async function poll() {
      }
      lastConnectionState = status.connected;
 -    if (status.connected) {
 +    if (smsEnabled && status.connected) {
        try {
          const messages = await readModemSms();
-@@ -105,66 +110,27 @@ async function poll() {
+@@ -105,66 +111,30 @@ async function poll() {
  }
  
 -type Session = { role: "admin" | "viewer"; expires: number };
@@ -188,26 +192,28 @@ index 11e296e..1e1d129 100644
 -  const secure = request.headers["x-forwarded-proto"] === "https";
 -  reply.header("set-cookie", `u5g_sess=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.floor(SESSION_MS / 1000)}${secure ? "; Secure" : ""}`);
 -  return { ok: true, role };
--});
--
+ });
+ 
 -app.post("/api/logout", async (request, reply) => {
 -  const token = (request.headers.cookie ?? "").match(/(?:^|;\s*)u5g_sess=([a-f0-9]+)/)?.[1];
 -  if (token) sessions.delete(token);
 -  reply.header("set-cookie", "u5g_sess=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
 -  return { ok: true };
- });
- 
--app.get("/api/auth", async (request) => {
--  const active = session(request);
--  return { enabled: config.auth.enabled, authenticated: Boolean(active), role: active?.role ?? null, seededDefault: config.auth.seededDefault };
 -});
 +app.get("/api/auth", async () => ({
 +  enabled: true, authenticated: !config.auth.seededDefault,
 +  role: "admin", seededDefault: config.auth.seededDefault, smsEnabled,
 +}));
  
+-app.get("/api/auth", async (request) => {
+-  const active = session(request);
+-  return { enabled: config.auth.enabled, authenticated: Boolean(active), role: active?.role ?? null, seededDefault: config.auth.seededDefault };
+-});
++registerBands(app, (message,warn) => emitEvent({ts:new Date().toISOString(),level:warn?"warn":"action",kind:"bands",message}),
++  () => !!currentStatus?.connected && !authPaused && !config.auth.seededDefault);
+ 
  const setupSchema = z.object({
-@@ -172,22 +138,35 @@ const setupSchema = z.object({
+@@ -172,22 +142,35 @@ const setupSchema = z.object({
    gatewayUser: z.string().trim().min(1).default("root"),
    gatewayPassword: z.string().min(1),
 -  adminPassword: z.string().min(4),
@@ -249,14 +255,14 @@ index 11e296e..1e1d129 100644
 +});
  app.get("/api/history", async (request) => history(Math.min(43200, Math.max(5, Number((request.query as { minutes?: string }).minutes ?? 60) || 60))));
  app.get("/api/events", async (request) => listEvents(Math.min(500, Math.max(1, Number((request.query as { limit?: string }).limit ?? 200) || 200))));
-@@ -256,6 +235,4 @@ app.put("/api/settings", async (request, reply) => {
+@@ -256,6 +239,4 @@ app.put("/api/settings", async (request, reply) => {
    try {
      if (body.server) {
 -      if (body.server.host) config.server.host = String(body.server.host);
 -      if (body.server.port) config.server.port = Math.min(65535, Math.max(1024, Number(body.server.port)));
        if (body.server.pollIntervalMs) config.server.pollIntervalMs = Math.min(300000, Math.max(5000, Number(body.server.pollIntervalMs)));
      }
-@@ -270,10 +247,4 @@ app.put("/api/settings", async (request, reply) => {
+@@ -270,10 +251,4 @@ app.put("/api/settings", async (request, reply) => {
        if (kind === "modem" && ["unifi", "manual"].includes(incoming.authMode)) config.connection.modem.authMode = incoming.authMode;
      }
 -    if (body.auth) {
@@ -267,13 +273,13 @@ index 11e296e..1e1d129 100644
 -    }
      if (body.retention) Object.assign(config.retention, body.retention);
      if (body.notifications) {
-@@ -288,4 +259,5 @@ app.put("/api/settings", async (request, reply) => {
+@@ -288,4 +263,5 @@ app.put("/api/settings", async (request, reply) => {
      saveConfig();
      if (body.mqtt) applyMqtt();
 +    if (authPaused && body.connection) void poll(true);
      emitEvent({ ts: new Date().toISOString(), level: "action", kind: "settings", message: "Settings updated" });
      return publicConfig();
-@@ -346,16 +318,8 @@ if (existsSync(distDir)) {
+@@ -346,16 +322,8 @@ if (existsSync(distDir)) {
  cleanup();
  applyMqtt();
 -await poll();
@@ -293,10 +299,10 @@ index 11e296e..1e1d129 100644
  await app.listen({ host: config.server.host, port: config.server.port });
  console.log(`UniFi U5G Monitor listening on http://${config.server.host}:${config.server.port}`);
 diff --git a/server/ssh-jump.ts b/server/ssh-jump.ts
-index 7c1dcb7..f0425be 100644
+index 7c1dcb7..b58c954 100644
 --- a/server/ssh-jump.ts
 +++ b/server/ssh-jump.ts
-@@ -41,5 +41,11 @@ function connect(target: SshTarget, sock?: ClientChannel, kind: "gateway" | "mod
+@@ -41,10 +41,16 @@ function connect(target: SshTarget, sock?: ClientChannel, kind: "gateway" | "mod
      });
      client.once("ready", () => resolve(client));
 -    client.once("error", reject);
@@ -309,7 +315,20 @@ index 7c1dcb7..f0425be 100644
 +    });
      client.connect(connectConfig(target, sock, kind));
    });
-@@ -93,5 +99,5 @@ export async function withJump<T>(gatewayTarget: SshTarget, modemTarget: SshTarg
+ }
+ 
+-export function exec(client: Client, command: string, timeoutMs = 12000): Promise<{ stdout: string; stderr: string; code: number | null }> {
++export function exec(client: Client, command: string, timeoutMs = 12000, stdin?: string): Promise<{ stdout: string; stderr: string; code: number | null }> {
+   return new Promise((resolve, reject) => {
+     let settled = false;
+@@ -62,4 +68,6 @@ export function exec(client: Client, command: string, timeoutMs = 12000): Promis
+       stream.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+       stream.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
++      stream.on("error", (err: Error) => { clearTimeout(timer); reject(err); });
++      if (stdin !== undefined) stream.end(stdin);
+       stream.on("close", (code: number | null) => {
+         settled = true;
+@@ -93,5 +101,5 @@ export async function withJump<T>(gatewayTarget: SshTarget, modemTarget: SshTarg
          clearTimeout(timer);
          if (timedOut) { stream?.end(); return; }
 -        if (error) reject(error);
@@ -334,48 +353,52 @@ index ee932a4..9f63133 100644
        exec(client, "logread | tail -n 200", 10000),
      ]);
 diff --git a/src/App.tsx b/src/App.tsx
-index f8cf680..e4dca72 100644
+index f8cf680..39d54a1 100644
 --- a/src/App.tsx
 +++ b/src/App.tsx
-@@ -1,7 +1,7 @@
+@@ -1,7 +1,8 @@
  import { useEffect, useRef, useState, type ReactNode } from 'react'
 -import { Activity, Antenna, ArrowDownUp, Bot, Clock3, Command, Database, Gauge, LogOut, MessageSquare, Moon, RadioTower, RefreshCw, Settings, Signal, Sun, Terminal } from 'lucide-react'
-+import { Activity, Antenna, ArrowDownUp, Bot, Clock3, Command, Database, Gauge, MessageSquare, Moon, RadioTower, RefreshCw, Settings, Signal, Sun, Terminal } from 'lucide-react'
++import { Activity, Antenna, ArrowDownUp, Bot, Clock3, Command, Database, Gauge, MessageSquare, Moon, RadioTower, RefreshCw, Settings, Signal, SlidersHorizontal, Sun, Terminal } from 'lucide-react'
  import { UNIFI_LOGO } from './brand'
  import { api, formatRelative, type EventRow, type Status, type TabId, type TrendPoint, useNow } from './lib'
 -import { Login, useAuth } from './login'
 +import { useAuth } from './login'
++import { Bands } from './Bands'
  import { Setup } from './setup'
  import { OverviewView, SignalView, DataView, SystemView, DiagnosticsView, MqttView } from './views'
-@@ -13,5 +13,5 @@ import './App.css'
+@@ -13,7 +14,8 @@ import './App.css'
  import './diagnostics.css'
  
 -const nav: Array<{ id: TabId; label: string; icon: ReactNode; group: string }> = [
 +const allTabs: Array<{ id: TabId; label: string; icon: ReactNode; group: string }> = [
    { id: 'overview', label: 'Overview', icon: <Gauge size={18} />, group: 'Status' },
    { id: 'signal', label: 'Signal', icon: <Signal size={18} />, group: 'Connectivity' },
-@@ -28,5 +28,5 @@ const nav: Array<{ id: TabId; label: string; icon: ReactNode; group: string }> =
++  { id: 'bands', label: 'Bänder', icon: <SlidersHorizontal size={18} />, group: 'Connectivity' },
+   { id: 'data', label: 'Data & WAN', icon: <ArrowDownUp size={18} />, group: 'Connectivity' },
+   { id: 'sms', label: 'SMS', icon: <MessageSquare size={18} />, group: 'Messaging' },
+@@ -28,5 +30,5 @@ const nav: Array<{ id: TabId; label: string; icon: ReactNode; group: string }> =
  function hashTab(): TabId {
    const value = location.hash.replace('#', '') as TabId
 -  return nav.some((item) => item.id === value) ? value : 'overview'
 +  return allTabs.some((item) => item.id === value) ? value : 'overview'
  }
  
-@@ -43,5 +43,5 @@ export default function App() {
+@@ -43,5 +45,5 @@ export default function App() {
    const [toasts, setToasts] = useState<Array<{ id: number; tone: string; text: string }>>([])
    const [paletteOpen, setPaletteOpen] = useState(false)
 -  const [skipSetup, setSkipSetup] = useState(false)
 +  const nav = allTabs.filter(item => auth.auth?.smsEnabled || item.group !== 'Messaging')
    const socketRef = useRef<WebSocket | null>(null)
    const toastId = useRef(0)
-@@ -64,6 +64,4 @@ export default function App() {
+@@ -64,6 +66,4 @@ export default function App() {
      catch (error) { notify('danger', error instanceof Error ? error.message : String(error)) } finally { setBusy(false) }
    }
 -  async function logout() { await api('/api/logout', { method: 'POST' }).catch(() => undefined); await auth.refresh() }
 -
    useEffect(() => {
      if (auth.needsLogin || !authenticated) return
-@@ -73,5 +71,7 @@ export default function App() {
+@@ -73,5 +73,7 @@ export default function App() {
      const connect = () => {
        const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
 -      const socket = new WebSocket(`${protocol}//${location.host}/ws`)
@@ -384,14 +407,16 @@ index f8cf680..e4dca72 100644
 +      const socket = new WebSocket(url)
        socketRef.current = socket
        socket.onopen = () => setLive(true)
-@@ -100,5 +100,5 @@ export default function App() {
+@@ -100,6 +102,7 @@ export default function App() {
    const view = (() => {
      const common = { status, history, events, viewer, onRefresh: refresh, notify }
 -    if (tab === 'overview') return <OverviewView {...common} onNavigate={setTab} />
 +    if (tab === 'overview' || !nav.some(item => item.id === tab)) return <OverviewView smsEnabled={auth.auth?.smsEnabled} {...common} onNavigate={setTab} />
      if (tab === 'signal') return <SignalView {...common} />
++    if (tab === 'bands') return <Bands status={status} />
      if (tab === 'data') return <DataView {...common} />
-@@ -113,15 +113,14 @@ export default function App() {
+     if (tab === 'sms') return <SmsView viewer={viewer} notify={notify} />
+@@ -113,15 +116,14 @@ export default function App() {
  
    if (!auth.auth) return <div className="boot-screen"><Activity className="spin" /> Loading…</div>
 -  if (auth.needsLogin && auth.auth.seededDefault && !skipSetup) return <Setup onSuccess={auth.refresh} onSkip={() => setSkipSetup(true)} />
@@ -410,7 +435,7 @@ index f8cf680..e4dca72 100644
 -      <button className="logout-btn" onClick={logout}><LogOut size={15} /> Log out</button>
      </aside>
      <main className="main">
-@@ -131,5 +130,5 @@ export default function App() {
+@@ -131,5 +133,5 @@ export default function App() {
        <div className="content">{view}</div>
      </main>
 -    <nav className="mobile-nav">{nav.slice(0, 5).map((item) => <button key={item.id} className={tab === item.id ? 'active' : ''} onClick={() => setTab(item.id)}>{item.icon}<span>{item.label}</span></button>)}</nav>
@@ -426,9 +451,16 @@ index 9f5e1ea..0412ae3 100644
 +export const UNIFI_LOGO = './favicon.svg'
  export const U5G_DEVICE_IMAGE = 'https://images.svc.ui.com/?u=https%3A%2F%2Fcdn.ecomm.ui.com%2Fproducts%2F6e8e0e9b-0c7f-4bc8-bf87-4af72ef26527%2F770a6c91-77fa-400a-8f5c-7c40e6397eb5.png&q=75&w=3840'
 diff --git a/src/lib.tsx b/src/lib.tsx
-index bdfae12..130230f 100644
+index bdfae12..965da19 100644
 --- a/src/lib.tsx
 +++ b/src/lib.tsx
+@@ -1,5 +1,5 @@
+ import { useEffect, useState } from 'react'
+ 
+-export type TabId = 'overview' | 'signal' | 'data' | 'sms' | 'automations' | 'timeline' | 'system' | 'diagnostics' | 'mqtt' | 'settings'
++export type TabId = 'overview' | 'bands' | 'signal' | 'data' | 'sms' | 'automations' | 'timeline' | 'system' | 'diagnostics' | 'mqtt' | 'settings'
+ 
+ export type Status = {
 @@ -22,8 +22,8 @@ export type Carrier = { band?: number; primary?: boolean; dl_bw_mhz?: number; ul
  export type TrendPoint = { ts: string; connected: boolean; lteRsrp?: number; lteRsrq?: number; lteSnr?: number; nrRsrp?: number; nrRsrq?: number; nrSnr?: number; signalPercent?: number; rxBytes?: number; txBytes?: number; cellId?: string; pci?: string; band?: string }
  export type EventRow = { id?: number; ts: string; level: 'info' | 'warn' | 'error' | 'action'; kind: string; message: string; data?: unknown }

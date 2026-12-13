@@ -1,0 +1,34 @@
+.bf{display:grid;gap:18px;font-size:13px;line-height:1.55;min-width:0}
+.bf-grid{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(270px,1fr);align-items:start;gap:18px}
+.bf-grid>*{min-width:0}
+.bf .bf-body,.bf aside,.bf-picker{display:grid;gap:14px;min-width:0}
+.bf .bf-body{padding:20px;margin:0;border:0}
+.bf section.card.bf-body{border:1px solid var(--line)}
+.bf h2,.bf strong,.bf-check,.bf-row,.bf-chips,.bf-mode,.bf-tools,.bf button{display:flex;align-items:center;gap:8px}
+.bf .bf-row,.bf-tools,.bf-chips{flex-wrap:wrap}
+.bf .bf-row{justify-content:space-between}
+.bf .bf-head strong{font-size:17px}
+.bf p,.bf dt,.bf-row>span{font-size:12px;color:var(--muted);margin:0}
+.bf .bf-picker{gap:9px;padding-bottom:18px;border-bottom:1px solid var(--line-soft)}
+.bf button,.bf input{font:inherit}
+.bf button{cursor:pointer;justify-content:center}
+.bf button:disabled{opacity:.5;cursor:not-allowed}
+.bf input[type=checkbox]{width:17px;height:17px;flex-shrink:0;accent-color:var(--blue)}
+.bf .bf-chips button,.bf .bf-mode button,.bf-tools input{background:var(--panel-2);border:1px solid var(--line);border-radius:8px;min-height:36px;padding:5px 11px;font-size:12px;color:var(--text);min-width:55px}
+.bf .bf-chips button{font-weight:600;min-width:69px;gap:4px}
+.bf .bf-mode button{min-height:29px;font-size:11px}
+.bf .bf-mode{gap:4px}
+.bf .bf-chips [aria-pressed=true],.bf .bf-mode [aria-pressed=true]{border-color:var(--blue);background:color-mix(in srgb,var(--blue) 17%,var(--panel));color:var(--text)}
+.bf .bf-tools button{border:0;background:none;color:var(--blue);font-size:12px;padding:5px 0}
+.bf-tools{gap:14px}
+.bf-tools input{width:125px;margin-left:auto;min-height:30px}
+.bf .btn{font-size:12px;min-height:38px;justify-self:start}
+.bf-list{display:grid;gap:10px;margin:0}
+.bf-list div{display:grid;grid-template-columns:65px 1fr;gap:10px;border-bottom:1px solid var(--line-soft);padding-bottom:10px}
+.bf dd{margin:0;text-align:right;font-size:12px;overflow-wrap:anywhere}
+.bf-state,.bf-banner{padding:10px 12px;border-radius:9px;background:var(--panel-2);font-size:12px}
+.bf-banner{color:var(--green)}
+.bf [role=alert]{color:var(--red)}
+.bf-clock{color:var(--amber);font-size:36px;font-variant-numeric:tabular-nums}
+@media(max-width:1060px){.bf-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:540px){.bf .bf-body{padding:14px}.bf-tools input{margin-left:0}.bf .bf-chips button{min-width:59px}.bf .bf-row .btn{flex-grow:1}.bf .card>header{flex-wrap:wrap;gap:6px;padding:10px 12px}}

@@ -1,0 +1,4 @@
+configuration:
+  sms_enabled:
+    name: SMS features
+    description: "Allow SMS collection, local storage, sending and automations. Carrier charges may apply. Restart the app after changing this setting."

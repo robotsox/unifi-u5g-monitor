@@ -1,0 +1,529 @@
+diff --git a/server/config.ts b/server/config.ts
+index 7e59ef7..60aba3f 100644
+--- a/server/config.ts
++++ b/server/config.ts
+@@ -2,19 +2,18 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+ import path from "node:path";
+ import { fileURLToPath } from "node:url";
+-import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
++
+ import type { AppConfig } from "./types.js";
+ 
+ const here = path.dirname(fileURLToPath(import.meta.url));
+ export const rootDir = path.resolve(here, "..");
+-export const configPath = path.join(rootDir, "config", "settings.json");
+-export const dataDir = path.join(rootDir, "data");
+-
+-mkdirSync(path.dirname(configPath), { recursive: true });
+-mkdirSync(dataDir, { recursive: true });
++export const dataDir = process.env.U5G_DATA_DIR || "/data/u5g";
++export const configPath = path.join(dataDir, "settings.json");
++export const smsEnabled = process.env.U5G_SMS === "true";
++mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+ 
+ const defaults: AppConfig = {
+   server: { host: "127.0.0.1", port: 8513, pollIntervalMs: 10000 },
+   connection: {
+-    gateway: { host: "192.168.1.1", port: 22, user: "root", password: "", privateKeyPath: "", hostFingerprint: "" },
++    gateway: { host: "", port: 22, user: "root", password: "", privateKeyPath: "", hostFingerprint: "" },
+     modem: { host: "", port: 22, user: "", password: "", privateKeyPath: "", hostFingerprint: "", authMode: "unifi" },
+   },
+@@ -44,33 +43,10 @@ function merge<T extends Record<string, unknown>>(base: T, value: Partial<T>): T
+ }
+ 
+-function hashPassword(password: string): string {
+-  const salt = randomBytes(16);
+-  const hash = scryptSync(password, salt, 32);
+-  return `${salt.toString("base64")}:${hash.toString("base64")}`;
+-}
+-
+-export function verifyPassword(password: string, stored?: string): boolean {
+-  if (!stored?.includes(":")) return false;
+-  try {
+-    const [saltText, hashText] = stored.split(":");
+-    const expected = Buffer.from(hashText, "base64");
+-    const actual = scryptSync(password, Buffer.from(saltText, "base64"), expected.length);
+-    return expected.length === actual.length && timingSafeEqual(expected, actual);
+-  } catch {
+-    return false;
+-  }
+-}
+-
+ function readConfig(): AppConfig {
+   let loaded: Partial<AppConfig> = {};
+   if (existsSync(configPath)) loaded = JSON.parse(readFileSync(configPath, "utf8"));
+   const next = merge(defaults as unknown as Record<string, unknown>, loaded as unknown as Record<string, unknown>) as unknown as AppConfig;
+-  if (!next.auth.adminHash) {
+-    next.auth.adminHash = hashPassword("admin");
+-    next.auth.seededDefault = true;
+-  }
+-  writeFileSync(configPath, JSON.stringify(next, null, 2));
+-  if (process.env.U5G_HOST) next.server.host = process.env.U5G_HOST;
+-  if (process.env.U5G_PORT) next.server.port = Number(process.env.U5G_PORT);
++  next.server.host = "0.0.0.0";
++  next.server.port = 8513;
+   return next;
+ }
+@@ -79,16 +55,5 @@ export const config = readConfig();
+ 
+ export function saveConfig() {
+-  writeFileSync(configPath, JSON.stringify(config, null, 2));
+-}
+-
+-export function setPassword(kind: "admin" | "viewer", password: string) {
+-  const hash = hashPassword(password);
+-  if (kind === "admin") {
+-    config.auth.adminHash = hash;
+-    config.auth.seededDefault = false;
+-  } else {
+-    config.auth.viewerHash = hash;
+-    config.auth.viewerEnabled = true;
+-  }
++  writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });
+ }
+ 
+diff --git a/server/index.ts b/server/index.ts
+index 11e296e..6aed27b 100644
+--- a/server/index.ts
++++ b/server/index.ts
+@@ -4,7 +4,6 @@ import websocket from "@fastify/websocket";
+ import { existsSync, readFileSync } from "node:fs";
+ import path from "node:path";
+-import { randomBytes } from "node:crypto";
+ import { z } from "zod";
+-import { config, publicConfig, rootDir, saveConfig, setPassword, verifyPassword } from "./config.js";
++import { config, publicConfig, rootDir, saveConfig, smsEnabled } from "./config.js";
+ import {
+   automationStats, cleanup, compact, createOutgoing, databaseStats, deleteSms, deleteTemplate, emitEvent as persistEvent, exportMetrics, exportSms, finishAttempt,
+@@ -51,4 +50,5 @@ function emitEvent(event: AppEvent) {
+ 
+ async function sendSms(peer: string, text: string, source: "manual" | "automation" = "manual") {
++  if (!smsEnabled) throw new Error("SMS disabled in Home Assistant");
+   const message = createOutgoing(peer, text, source);
+   updateOutgoing(message.id, "sending");
+@@ -67,5 +67,5 @@ const automationActions = { send: async (number: string, text: string) => {
+ 
+ async function poll() {
+-  if (polling) return currentStatus;
++  if (config.auth.seededDefault || polling) return currentStatus;
+   polling = true;
+   try {
+@@ -78,5 +78,5 @@ async function poll() {
+     }
+     lastConnectionState = status.connected;
+-    if (status.connected) {
++    if (smsEnabled && status.connected) {
+       try {
+         const messages = await readModemSms();
+@@ -105,66 +105,27 @@ async function poll() {
+ }
+ 
+-type Session = { role: "admin" | "viewer"; expires: number };
+-const sessions = new Map<string, Session>();
+-const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+-const SESSION_MS = 7 * 86400000;
+-
+-function session(req: { headers: { cookie?: string } }): Session | null {
+-  const token = (req.headers.cookie ?? "").match(/(?:^|;\s*)u5g_sess=([a-f0-9]+)/)?.[1];
+-  if (!token) return null;
+-  const value = sessions.get(token);
+-  if (!value || value.expires < Date.now()) {
+-    sessions.delete(token);
+-    return null;
+-  }
+-  return value;
+-}
+-
+ const app = Fastify({ logger: false, bodyLimit: 1024 * 1024 });
+ await app.register(websocket);
+ 
+ app.addHook("onRequest", async (request, reply) => {
+-  if (!config.auth.enabled) return;
++  // Supervisor enforces panel_admin. Never use a forwarded address for this check.
++  if (request.raw.socket.remoteAddress !== "172.30.32.2" || !request.headers["x-remote-user-id"]) {
++    return reply.code(403).send({ error: "Home Assistant Ingress required" });
++  }
++  reply.header("referrer-policy", "no-referrer");
++  reply.header("cache-control", "no-store");
+   const url = request.url.split("?")[0];
+-  const isApi = url.startsWith("/api/");
+-  const isWs = url === "/ws";
+-  if (!isApi && !isWs) return;
+-  if (isApi && ["/api/login", "/api/auth", "/api/version", "/api/setup"].includes(url)) return;
+-  const active = session(request);
+-  if (!active) return reply.code(401).send({ error: "Authentication required" });
+-  if (isApi && !["GET", "HEAD"].includes(request.method.toUpperCase()) && active.role !== "admin") return reply.code(403).send({ error: "Admin required" });
+-});
+-
+-app.post("/api/login", async (request, reply) => {
+-  const key = request.ip;
+-  const attempt = loginAttempts.get(key);
+-  if (attempt && attempt.resetAt > Date.now() && attempt.count >= 8) return reply.code(429).send({ error: "Too many attempts. Try again later." });
+-  const password = String((request.body as { password?: string } | undefined)?.password ?? "");
+-  let role: "admin" | "viewer" | undefined;
+-  if (verifyPassword(password, config.auth.adminHash)) role = "admin";
+-  else if (config.auth.viewerEnabled && verifyPassword(password, config.auth.viewerHash)) role = "viewer";
+-  if (!role) {
+-    loginAttempts.set(key, { count: (attempt?.resetAt ?? 0) > Date.now() ? attempt!.count + 1 : 1, resetAt: Date.now() + 15 * 60000 });
+-    return reply.code(401).send({ error: "Invalid password" });
++  if (!url.startsWith("/api/") && url !== "/ws") return;
++  if (url === "/api/auth" || url === "/api/setup") return;
++  if (config.auth.seededDefault) return reply.code(403).send({ error: "Finish setup first" });
++  if (!smsEnabled && /^\/api\/(sms|automation|export\/sms\.csv)(?:\/|$)/.test(url)) {
++    return reply.code(403).send({ error: "SMS disabled in Home Assistant" });
+   }
+-  loginAttempts.delete(key);
+-  const token = randomBytes(24).toString("hex");
+-  sessions.set(token, { role, expires: Date.now() + SESSION_MS });
+-  const secure = request.headers["x-forwarded-proto"] === "https";
+-  reply.header("set-cookie", `u5g_sess=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.floor(SESSION_MS / 1000)}${secure ? "; Secure" : ""}`);
+-  return { ok: true, role };
+ });
+ 
+-app.post("/api/logout", async (request, reply) => {
+-  const token = (request.headers.cookie ?? "").match(/(?:^|;\s*)u5g_sess=([a-f0-9]+)/)?.[1];
+-  if (token) sessions.delete(token);
+-  reply.header("set-cookie", "u5g_sess=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
+-  return { ok: true };
+-});
+-
+-app.get("/api/auth", async (request) => {
+-  const active = session(request);
+-  return { enabled: config.auth.enabled, authenticated: Boolean(active), role: active?.role ?? null, seededDefault: config.auth.seededDefault };
+-});
++app.get("/api/auth", async () => ({
++  enabled: true, authenticated: !config.auth.seededDefault,
++  role: "admin", seededDefault: config.auth.seededDefault, smsEnabled,
++}));
+ 
+ const setupSchema = z.object({
+@@ -172,16 +133,17 @@ const setupSchema = z.object({
+   gatewayUser: z.string().trim().min(1).default("root"),
+   gatewayPassword: z.string().min(1),
+-  adminPassword: z.string().min(4),
++  fingerprint: z.string().trim().optional(),
+ });
+ app.post("/api/setup", async (request, reply) => {
+   if (!config.auth.seededDefault) return reply.code(403).send({ error: "Setup already completed. Use Settings to change connection or password." });
+   const parsed = setupSchema.safeParse(request.body);
+-  if (!parsed.success) return reply.code(400).send({ error: "Fill in the gateway host, its SSH password, and a new admin password (min 4 characters)." });
++  if (!parsed.success) return reply.code(400).send({ error: "Bitte überprüfe die SSH-Zugangsdaten." });
+   config.connection.gateway.host = parsed.data.gatewayHost;
+   config.connection.gateway.user = parsed.data.gatewayUser;
+   config.connection.gateway.password = parsed.data.gatewayPassword;
+-  setPassword("admin", parsed.data.adminPassword);
++  config.connection.gateway.hostFingerprint = parsed.data.fingerprint || "";
++  config.auth.seededDefault = false;
+   saveConfig();
+-  emitEvent({ ts: new Date().toISOString(), level: "action", kind: "settings", message: "Initial setup completed" });
++  void poll();
+   return { ok: true };
+ });
+@@ -256,6 +218,4 @@ app.put("/api/settings", async (request, reply) => {
+   try {
+     if (body.server) {
+-      if (body.server.host) config.server.host = String(body.server.host);
+-      if (body.server.port) config.server.port = Math.min(65535, Math.max(1024, Number(body.server.port)));
+       if (body.server.pollIntervalMs) config.server.pollIntervalMs = Math.min(300000, Math.max(5000, Number(body.server.pollIntervalMs)));
+     }
+@@ -270,10 +230,4 @@ app.put("/api/settings", async (request, reply) => {
+       if (kind === "modem" && ["unifi", "manual"].includes(incoming.authMode)) config.connection.modem.authMode = incoming.authMode;
+     }
+-    if (body.auth) {
+-      if (typeof body.auth.enabled === "boolean") config.auth.enabled = body.auth.enabled;
+-      if (typeof body.auth.viewerEnabled === "boolean") config.auth.viewerEnabled = body.auth.viewerEnabled;
+-      if (body.auth.adminPassword) setPassword("admin", String(body.auth.adminPassword));
+-      if (body.auth.viewerPassword) setPassword("viewer", String(body.auth.viewerPassword));
+-    }
+     if (body.retention) Object.assign(config.retention, body.retention);
+     if (body.notifications) {
+@@ -346,16 +300,8 @@ if (existsSync(distDir)) {
+ cleanup();
+ applyMqtt();
+-await poll();
++void poll();
+ setInterval(() => void poll(), config.server.pollIntervalMs);
+-setInterval(() => void runScheduled(automationActions), 30000);
++if (smsEnabled) setInterval(() => void runScheduled(automationActions), 30000);
+ setInterval(cleanup, 6 * 3600000);
+-setTimeout(() => void checkForUpdate(), 10000);
+-setInterval(() => {
+-  const wasAvailable = getUpdateState().updateAvailable;
+-  void checkForUpdate().then((next) => {
+-    if (next.updateAvailable && !wasAvailable) emitEvent({ ts: new Date().toISOString(), level: "warn", kind: "update", message: `Update available: v${next.latestVersion}` });
+-  });
+-}, 24 * 3600000);
+-
+ await app.listen({ host: config.server.host, port: config.server.port });
+ console.log(`UniFi U5G Monitor listening on http://${config.server.host}:${config.server.port}`);
+diff --git a/server/u5g.ts b/server/u5g.ts
+index ee932a4..9f63133 100644
+--- a/server/u5g.ts
++++ b/server/u5g.ts
+@@ -1,4 +1,4 @@
+ import type { Client } from "ssh2";
+-import { config, saveConfig } from "./config.js";
++import { config, saveConfig, smsEnabled } from "./config.js";
+ import { exec, observedFingerprints, withGateway, withJump } from "./ssh-jump.js";
+ import type { SmsMessage, U5gStatus } from "./types.js";
+@@ -231,5 +231,5 @@ export async function diagnostics() {
+       exec(client, "logread | grep -Ei 'mbb|wwan|modem|lte|nr5g|cell|sim' | tail -n 200", 10000),
+       exec(client, "logread | grep -Ei 'netifd|udhcpc|ipv6|dns|eth0' | tail -n 200", 10000),
+-      exec(client, "logread | grep -Ei 'sms|uiwwand' | tail -n 200", 10000),
++      smsEnabled ? exec(client, "logread | grep -Ei 'sms|uiwwand' | tail -n 200", 10000) : { stdout: "" },
+       exec(client, "logread | tail -n 200", 10000),
+     ]);
+diff --git a/src/App.tsx b/src/App.tsx
+index f8cf680..e4dca72 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -1,7 +1,7 @@
+ import { useEffect, useRef, useState, type ReactNode } from 'react'
+-import { Activity, Antenna, ArrowDownUp, Bot, Clock3, Command, Database, Gauge, LogOut, MessageSquare, Moon, RadioTower, RefreshCw, Settings, Signal, Sun, Terminal } from 'lucide-react'
++import { Activity, Antenna, ArrowDownUp, Bot, Clock3, Command, Database, Gauge, MessageSquare, Moon, RadioTower, RefreshCw, Settings, Signal, Sun, Terminal } from 'lucide-react'
+ import { UNIFI_LOGO } from './brand'
+ import { api, formatRelative, type EventRow, type Status, type TabId, type TrendPoint, useNow } from './lib'
+-import { Login, useAuth } from './login'
++import { useAuth } from './login'
+ import { Setup } from './setup'
+ import { OverviewView, SignalView, DataView, SystemView, DiagnosticsView, MqttView } from './views'
+@@ -13,5 +13,5 @@ import './App.css'
+ import './diagnostics.css'
+ 
+-const nav: Array<{ id: TabId; label: string; icon: ReactNode; group: string }> = [
++const allTabs: Array<{ id: TabId; label: string; icon: ReactNode; group: string }> = [
+   { id: 'overview', label: 'Overview', icon: <Gauge size={18} />, group: 'Status' },
+   { id: 'signal', label: 'Signal', icon: <Signal size={18} />, group: 'Connectivity' },
+@@ -28,5 +28,5 @@ const nav: Array<{ id: TabId; label: string; icon: ReactNode; group: string }> =
+ function hashTab(): TabId {
+   const value = location.hash.replace('#', '') as TabId
+-  return nav.some((item) => item.id === value) ? value : 'overview'
++  return allTabs.some((item) => item.id === value) ? value : 'overview'
+ }
+ 
+@@ -43,5 +43,5 @@ export default function App() {
+   const [toasts, setToasts] = useState<Array<{ id: number; tone: string; text: string }>>([])
+   const [paletteOpen, setPaletteOpen] = useState(false)
+-  const [skipSetup, setSkipSetup] = useState(false)
++  const nav = allTabs.filter(item => auth.auth?.smsEnabled || item.group !== 'Messaging')
+   const socketRef = useRef<WebSocket | null>(null)
+   const toastId = useRef(0)
+@@ -64,6 +64,4 @@ export default function App() {
+     catch (error) { notify('danger', error instanceof Error ? error.message : String(error)) } finally { setBusy(false) }
+   }
+-  async function logout() { await api('/api/logout', { method: 'POST' }).catch(() => undefined); await auth.refresh() }
+-
+   useEffect(() => {
+     if (auth.needsLogin || !authenticated) return
+@@ -73,5 +71,7 @@ export default function App() {
+     const connect = () => {
+       const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+-      const socket = new WebSocket(`${protocol}//${location.host}/ws`)
++      const url = new URL("ws", location.href)
++      url.protocol = protocol
++      const socket = new WebSocket(url)
+       socketRef.current = socket
+       socket.onopen = () => setLive(true)
+@@ -100,5 +100,5 @@ export default function App() {
+   const view = (() => {
+     const common = { status, history, events, viewer, onRefresh: refresh, notify }
+-    if (tab === 'overview') return <OverviewView {...common} onNavigate={setTab} />
++    if (tab === 'overview' || !nav.some(item => item.id === tab)) return <OverviewView smsEnabled={auth.auth?.smsEnabled} {...common} onNavigate={setTab} />
+     if (tab === 'signal') return <SignalView {...common} />
+     if (tab === 'data') return <DataView {...common} />
+@@ -113,15 +113,14 @@ export default function App() {
+ 
+   if (!auth.auth) return <div className="boot-screen"><Activity className="spin" /> Loading…</div>
+-  if (auth.needsLogin && auth.auth.seededDefault && !skipSetup) return <Setup onSuccess={auth.refresh} onSkip={() => setSkipSetup(true)} />
+-  if (auth.needsLogin) return <Login seededDefault={auth.auth.seededDefault} onSuccess={auth.refresh} />
++  if (auth.auth.seededDefault) return <Setup onSuccess={auth.refresh} />
++  if (!authenticated) return <div className="boot-screen">Bitte die App über Home Assistant neu öffnen.</div>
+ 
+   const groups = [...new Set(nav.map((item) => item.group))]
+   return <div className="shell">
+     <aside className="sidebar">
+-      <div className="brand"><div className="brand-mark"><img src={UNIFI_LOGO} alt="UniFi" /></div><div><strong>UniFi U5G Monitor</strong><span>SMS & cellular operations</span></div></div>
++      <div className="brand"><div className="brand-mark"><img src={UNIFI_LOGO} alt="UniFi" /></div><div><strong>UniFi U5G Monitor</strong><span>Home Assistant</span></div></div>
+       <div className={`connection-card ${status?.connected ? 'ok' : 'danger'}`}><i /><div><span>{status?.device?.modelDisplay || status?.device?.model || 'UniFi U5G'}</span><strong>{status?.connected ? 'Connected' : 'Offline'}</strong></div></div>
+       <nav className="nav">{groups.map((group) => <section key={group}><span className="nav-title">{group}</span>{nav.filter((item) => item.group === group).map((item) => <button key={item.id} className={tab === item.id ? 'active' : ''} onClick={() => setTab(item.id)}>{item.icon}<span>{item.label}</span>{item.id === 'sms' && Boolean(status?.sms?.unread) && <b>{status?.sms?.unread}</b>}</button>)}</section>)}</nav>
+       <div className="sidebar-facts"><span>Gateway<strong>{status?.connection.gatewayHost || '—'}</strong></span><span>Modem<strong>{status?.connection.modemHost || '—'}</strong></span><span>Operator<strong>{status?.radio?.operator || '—'}</strong></span></div>
+-      <button className="logout-btn" onClick={logout}><LogOut size={15} /> Log out</button>
+     </aside>
+     <main className="main">
+@@ -131,5 +130,5 @@ export default function App() {
+       <div className="content">{view}</div>
+     </main>
+-    <nav className="mobile-nav">{nav.slice(0, 5).map((item) => <button key={item.id} className={tab === item.id ? 'active' : ''} onClick={() => setTab(item.id)}>{item.icon}<span>{item.label}</span></button>)}</nav>
++    <nav className="mobile-nav">{[...nav.slice(0, 4), nav[nav.length - 1]].map((item) => <button key={item.id} className={tab === item.id ? 'active' : ''} onClick={() => setTab(item.id)}>{item.icon}<span>{item.label}</span></button>)}</nav>
+     <div className="toast-stack">{toasts.map((item) => <div key={item.id} className={`toast ${item.tone}`}>{item.text}</div>)}</div>
+     {paletteOpen && <CommandPalette nav={nav} onNavigate={(id) => { setTab(id); setPaletteOpen(false) }} onClose={() => setPaletteOpen(false)} onRefresh={refresh} onToggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')} />}
+diff --git a/src/brand.ts b/src/brand.ts
+index 9f5e1ea..0412ae3 100644
+--- a/src/brand.ts
++++ b/src/brand.ts
+@@ -1,2 +1,2 @@
+-export const UNIFI_LOGO = 'https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/ubiquiti-unifi.svg'
++export const UNIFI_LOGO = './favicon.svg'
+ export const U5G_DEVICE_IMAGE = 'https://images.svc.ui.com/?u=https%3A%2F%2Fcdn.ecomm.ui.com%2Fproducts%2F6e8e0e9b-0c7f-4bc8-bf87-4af72ef26527%2F770a6c91-77fa-400a-8f5c-7c40e6397eb5.png&q=75&w=3840'
+diff --git a/src/lib.tsx b/src/lib.tsx
+index bdfae12..130230f 100644
+--- a/src/lib.tsx
++++ b/src/lib.tsx
+@@ -22,8 +22,8 @@ export type Carrier = { band?: number; primary?: boolean; dl_bw_mhz?: number; ul
+ export type TrendPoint = { ts: string; connected: boolean; lteRsrp?: number; lteRsrq?: number; lteSnr?: number; nrRsrp?: number; nrRsrq?: number; nrSnr?: number; signalPercent?: number; rxBytes?: number; txBytes?: number; cellId?: string; pci?: string; band?: string }
+ export type EventRow = { id?: number; ts: string; level: 'info' | 'warn' | 'error' | 'action'; kind: string; message: string; data?: unknown }
+-export type AuthState = { enabled: boolean; authenticated: boolean; role: 'admin' | 'viewer' | null; seededDefault: boolean }
++export type AuthState = { smsEnabled?: boolean; enabled: boolean; authenticated: boolean; role: 'admin' | 'viewer' | null; seededDefault: boolean }
+ 
+ export async function api<T>(url: string, options?: RequestInit): Promise<T> {
+-  const response = await fetch(url, options)
++  const response = await fetch(url.replace(/^\//, ''), options)
+   if (response.status === 401) window.dispatchEvent(new Event('u5g-auth-required'))
+   const body = await response.json().catch(() => ({}))
+diff --git a/src/settings.tsx b/src/settings.tsx
+index 5cba334..3ddf1a3 100644
+--- a/src/settings.tsx
++++ b/src/settings.tsx
+@@ -46,8 +46,8 @@ export function SettingsView({ viewer, notify, onSaved }: { viewer: boolean; not
+   return <div className="view settings-view"><div className="settings-tabs">{categories.map((item) => <button key={item.id} className={category === item.id ? 'active' : ''} onClick={() => setCategory(item.id)}>{item.icon}{item.label}</button>)}</div>
+     {category === 'connection' && <div className="grid two"><Panel title="UCG jump host" icon={<Server size={18} />} note="The app opens an SSH tunnel through this UniFi gateway."><div className="form-grid"><Field label="Host" value={data.connection.gateway.host} onChange={(v) => update('connection.gateway.host', v)} /><Field label="Port" type="number" value={data.connection.gateway.port} onChange={(v) => update('connection.gateway.port', Number(v))} /><Field label="Username" value={data.connection.gateway.user} onChange={(v) => update('connection.gateway.user', v)} /><Field label={`Password ${data.connection.gateway.passwordSet ? '(configured)' : ''}`} type="password" value={data.connection.gateway.password || ''} onChange={(v) => update('connection.gateway.password', v)} placeholder="Leave blank to keep current" /><Field label="Private key path" value={data.connection.gateway.privateKeyPath || ''} onChange={(v) => update('connection.gateway.privateKeyPath', v)} placeholder="Optional; preferred for production" /><Field label="SHA256 host fingerprint" value={data.connection.gateway.hostFingerprint || ''} onChange={(v) => update('connection.gateway.hostFingerprint', v)} placeholder="Optional; recommended for production" /></div></Panel><Panel title="U5G device" icon={<RadioTower size={18} />} note="UniFi mode reads adopted device credentials from the UCG and keeps them in memory only."><div className="form-grid"><Field label="Host" value={data.connection.modem.host} onChange={(v) => update('connection.modem.host', v)} /><Field label="Port" type="number" value={data.connection.modem.port} onChange={(v) => update('connection.modem.port', Number(v))} /><label>Authentication<select className="input" value={data.connection.modem.authMode} onChange={(e) => update('connection.modem.authMode', e.target.value)}><option value="unifi">UniFi managed credentials</option><option value="manual">Manual SSH credentials</option></select></label>{data.connection.modem.authMode === 'manual' && <><Field label="Username" value={data.connection.modem.user || ''} onChange={(v) => update('connection.modem.user', v)} /><Field label={`Password ${data.connection.modem.passwordSet ? '(configured)' : ''}`} type="password" value={data.connection.modem.password || ''} onChange={(v) => update('connection.modem.password', v)} /></>}<Field label="SHA256 host fingerprint" value={data.connection.modem.hostFingerprint || ''} onChange={(v) => update('connection.modem.hostFingerprint', v)} /></div><button className="btn" disabled={busy || viewer} onClick={() => test('/api/connection/test', 'SSH jump connected')}><TestTube2 size={15} /> Test connection</button></Panel></div>}
+-    {category === 'access' && <div className="grid two"><Panel title="Web access" icon={<LockKeyhole size={18} />} note="Sessions use HttpOnly SameSite cookies and login rate limiting."><Toggle label="Require login" checked={data.auth.enabled} onChange={(v) => update('auth.enabled', v)} /><Toggle label="Enable read-only viewer" checked={data.auth.viewerEnabled} onChange={(v) => update('auth.viewerEnabled', v)} /><Field label="New admin password" type="password" value={data.auth.adminPassword || ''} onChange={(v) => update('auth.adminPassword', v)} placeholder="Leave blank to keep current" />{data.auth.viewerEnabled && <Field label="New viewer password" type="password" value={data.auth.viewerPassword || ''} onChange={(v) => update('auth.viewerPassword', v)} />}</Panel><Panel title="Server" icon={<Server size={18} />} note="Host or port changes require a service restart."><Field label="Listen host" value={data.server.host} onChange={(v) => update('server.host', v)} /><Field label="Port" type="number" value={data.server.port} onChange={(v) => update('server.port', Number(v))} /><Field label="Polling interval (seconds)" type="number" value={data.server.pollIntervalMs / 1000} onChange={(v) => update('server.pollIntervalMs', Number(v) * 1000)} /></Panel></div>}
++    {category === 'access' && <div className="grid two"><Panel title="Home Assistant" icon={<LockKeyhole size={18} />} note="Access is controlled by Home Assistant Ingress."><p>Only Home Assistant administrators can open this app.</p></Panel><Panel title="Server" icon={<Server size={18} />} note="Restart the app after changing the polling interval."><Field label="Polling interval (seconds)" type="number" value={data.server.pollIntervalMs / 1000} onChange={(v) => update('server.pollIntervalMs', Number(v) * 1000)} /></Panel></div>}
+     {category === 'notifications' && <div className="grid two"><Panel title="Notification policy" icon={<Bell size={18} />}><Toggle label="Enable notifications" checked={data.notifications.enabled} onChange={(v) => update('notifications.enabled', v)} /><Toggle label="Incoming SMS" checked={data.notifications.incomingSms} onChange={(v) => update('notifications.incomingSms', v)} /><Toggle label="Connection lost" checked={data.notifications.connectionLost} onChange={(v) => update('notifications.connectionLost', v)} /><button className="btn" disabled={busy || viewer} onClick={() => test('/api/notifications/test', 'Test notification sent')}><TestTube2 size={15} /> Send test</button></Panel><Panel title="ntfy" icon={<Bell size={18} />}><Toggle label="Enable ntfy" checked={data.notifications.ntfy.enabled} onChange={(v) => update('notifications.ntfy.enabled', v)} /><Field label="Server URL" value={data.notifications.ntfy.url} onChange={(v) => update('notifications.ntfy.url', v)} /><Field label="Topic" value={data.notifications.ntfy.topic} onChange={(v) => update('notifications.ntfy.topic', v)} /></Panel><Panel title="Telegram" icon={<MessageIcon />}><Toggle label="Enable Telegram" checked={data.notifications.telegram.enabled} onChange={(v) => update('notifications.telegram.enabled', v)} /><Field label={`Bot token ${data.notifications.telegram.tokenSet ? '(configured)' : ''}`} type="password" value={data.notifications.telegram.botToken || ''} onChange={(v) => update('notifications.telegram.botToken', v)} /><Field label="Chat ID" value={data.notifications.telegram.chatId} onChange={(v) => update('notifications.telegram.chatId', v)} /></Panel><Panel title="E-mail" icon={<Bell size={18} />}><Toggle label="Enable e-mail" checked={data.notifications.email.enabled} onChange={(v) => update('notifications.email.enabled', v)} /><div className="form-grid"><Field label="SMTP host" value={data.notifications.email.host} onChange={(v) => update('notifications.email.host', v)} /><Field label="Port" type="number" value={data.notifications.email.port} onChange={(v) => update('notifications.email.port', Number(v))} /><Field label="Username" value={data.notifications.email.user} onChange={(v) => update('notifications.email.user', v)} /><Field label={`Password ${data.notifications.email.passwordSet ? '(configured)' : ''}`} type="password" value={data.notifications.email.password || ''} onChange={(v) => update('notifications.email.password', v)} /><Field label="From" value={data.notifications.email.from} onChange={(v) => update('notifications.email.from', v)} /><Field label="To" value={data.notifications.email.to} onChange={(v) => update('notifications.email.to', v)} /></div></Panel></div>}
+     {category === 'mqtt' && <div className="grid two"><Panel title="MQTT broker" icon={<RadioTower size={18} />}><Toggle label="Enable MQTT" checked={data.mqtt.enabled} onChange={(v) => update('mqtt.enabled', v)} /><Field label="Broker URL" value={data.mqtt.url} onChange={(v) => update('mqtt.url', v)} /><Field label="Username" value={data.mqtt.username} onChange={(v) => update('mqtt.username', v)} /><Field label={`Password ${data.mqtt.passwordSet ? '(configured)' : ''}`} type="password" value={data.mqtt.password || ''} onChange={(v) => update('mqtt.password', v)} /><Field label="Base topic" value={data.mqtt.baseTopic} onChange={(v) => update('mqtt.baseTopic', v)} /></Panel><Panel title="Home Assistant" icon={<ShieldCheck size={18} />}><Toggle label="Discovery" checked={data.mqtt.homeAssistantDiscovery} onChange={(v) => update('mqtt.homeAssistantDiscovery', v)} /><Field label="Discovery prefix" value={data.mqtt.discoveryPrefix} onChange={(v) => update('mqtt.discoveryPrefix', v)} /><p className="panel-note">Creates connection, signal, carrier, band and unread-SMS entities.</p></Panel></div>}
+-    {category === 'storage' && <div className="grid two"><Panel title="Retention" icon={<Database size={18} />}><Field label="Metrics days" type="number" value={data.retention.metricsDays} onChange={(v) => update('retention.metricsDays', Number(v))} /><Field label="Events days" type="number" value={data.retention.eventsDays} onChange={(v) => update('retention.eventsDays', Number(v))} /><Field label="Audit days" type="number" value={data.retention.auditDays} onChange={(v) => update('retention.auditDays', Number(v))} /><Field label="Maximum metrics" type="number" value={data.retention.maxMetrics} onChange={(v) => update('retention.maxMetrics', Number(v))} /></Panel><Panel title="Database" icon={<Database size={18} />}><div className="rows"><div className="row"><span>Size</span><strong>{formatBytes(health?.database?.sizeBytes)}</strong></div>{Object.entries(health?.database?.tables || {}).map(([key, value]) => <div className="row" key={key}><span>{key}</span><strong>{String(value)}</strong></div>)}</div><div className="button-row"><a className="btn" href="/api/admin/backup"><Download size={15} /> Redacted backup</a><button className="btn" disabled={viewer} onClick={() => test('/api/admin/compact', 'Database compacted')}>Compact</button></div></Panel></div>}
++    {category === 'storage' && <div className="grid two"><Panel title="Retention" icon={<Database size={18} />}><Field label="Metrics days" type="number" value={data.retention.metricsDays} onChange={(v) => update('retention.metricsDays', Number(v))} /><Field label="Events days" type="number" value={data.retention.eventsDays} onChange={(v) => update('retention.eventsDays', Number(v))} /><Field label="Audit days" type="number" value={data.retention.auditDays} onChange={(v) => update('retention.auditDays', Number(v))} /><Field label="Maximum metrics" type="number" value={data.retention.maxMetrics} onChange={(v) => update('retention.maxMetrics', Number(v))} /></Panel><Panel title="Database" icon={<Database size={18} />}><div className="rows"><div className="row"><span>Size</span><strong>{formatBytes(health?.database?.sizeBytes)}</strong></div>{Object.entries(health?.database?.tables || {}).map(([key, value]) => <div className="row" key={key}><span>{key}</span><strong>{String(value)}</strong></div>)}</div><div className="button-row"><a className="btn" href="./api/admin/backup"><Download size={15} /> Redacted backup</a><button className="btn" disabled={viewer} onClick={() => test('/api/admin/compact', 'Database compacted')}>Compact</button></div></Panel></div>}
+     {category === 'about' && <div className="grid two"><Panel title="UniFi U5G Monitor" icon={<RadioTower size={18} />}><div className="rows"><div className="row"><span>Version</span><strong>{version?.version}</strong></div><div className="row"><span>Node</span><strong>{version?.node}</strong></div><div className="row"><span>Started</span><strong>{version?.startedAt ? new Date(version.startedAt).toLocaleString() : '—'}</strong></div><div className="row"><span>Architecture</span><strong>React · Fastify · SQLite · SSH2</strong></div></div></Panel><Panel title="Security model" icon={<KeyRound size={18} />}><ul className="feature-list"><li>UCG SSH jump with optional host-key pinning</li><li>U5G credentials can be read from UniFi and held in memory only</li><li>No browser-triggered arbitrary shell commands</li><li>Write-only secrets and redacted backups</li><li>Unknown SMS results are never retried automatically</li></ul></Panel>
+       <Panel title="Updates" icon={<RefreshCw size={18} />} note={updates?.error ? `Last check failed: ${updates.error}` : undefined}>
+@@ -55,16 +55,16 @@ export function SettingsView({ viewer, notify, onSaved }: { viewer: boolean; not
+           <div className="row"><span>Installed</span><strong>{updates?.currentVersion || version?.version}</strong></div>
+           <div className="row"><span>Latest on GitHub</span><strong>{updates?.latestVersion || '—'}</strong></div>
+-          <div className="row"><span>Status</span><strong className={updates?.updateAvailable ? 'update-badge' : ''}>{updates?.updateAvailable ? `Update available` : 'Up to date'}</strong></div>
++          <div className="row"><span>Status</span><strong className={updates?.updateAvailable ? 'update-badge' : ''}>{updates?.updateAvailable ? `Update available` : updates?.checkedAt ? 'Up to date' : 'Not checked'}</strong></div>
+           <div className="row"><span>Last checked</span><strong>{updates?.checkedAt ? new Date(updates.checkedAt).toLocaleString() : 'Never'}</strong></div>
+         </div>
+         <div className="button-row">
+           <button className="btn" disabled={checking} onClick={checkUpdates}><RefreshCw size={15} className={checking ? 'spin' : ''} /> Check for updates</button>
+-          {updates?.updateAvailable && <button className="btn primary" disabled={viewer || updating} onClick={applyUpdate}>{updating ? 'Updating…' : 'Update now'}</button>}
++          {updates?.updateAvailable && updates?.canSelfUpdate && <button className="btn primary" disabled={viewer || updating} onClick={applyUpdate}>{updating ? 'Updating…' : 'Update now'}</button>}
+           <a className="text-btn" href={updates?.releaseUrl || 'https://github.com/Kajkac/unifi-u5g-monitor/releases'} target="_blank" rel="noreferrer">View on GitHub</a>
+         </div>
+-        {updates?.updateAvailable && !updates?.canSelfUpdate && <p className="panel-note">No local git checkout detected (Docker image). Update on the host: <code>git pull && docker compose up -d --build</code></p>}
++        {updates?.updateAvailable && !updates?.canSelfUpdate && <p className="panel-note">Install updates for this app in Home Assistant.</p>}
+       </Panel>
+       <Panel title="Changelog" icon={<Database size={18} />} className="wide"><pre className="terminal-block changelog-block">{changelog || 'No changelog available.'}</pre></Panel></div>}
+-    <div className="settings-save"><span>{data.auth.seededDefault && 'Change the default admin password before remote access.'}</span><button className="btn primary" disabled={busy || viewer} onClick={save}><Save size={15} /> {busy ? 'Saving…' : 'Save settings'}</button></div>
++    <div className="settings-save"><span>{'Home Assistant Ingress'}</span><button className="btn primary" disabled={busy || viewer} onClick={save}><Save size={15} /> {busy ? 'Saving…' : 'Save settings'}</button></div>
+   </div>
+ }
+diff --git a/src/setup.tsx b/src/setup.tsx
+index f89e5ef..23790dc 100644
+--- a/src/setup.tsx
++++ b/src/setup.tsx
+@@ -4,10 +4,9 @@ import { api } from './lib'
+ import { UNIFI_LOGO } from './brand'
+ 
+-export function Setup({ onSuccess, onSkip }: { onSuccess: () => void; onSkip: () => void }) {
++export function Setup({ onSuccess }: { onSuccess: () => void }) {
+   const [gatewayHost, setGatewayHost] = useState('')
+   const [gatewayUser, setGatewayUser] = useState('root')
+   const [gatewayPassword, setGatewayPassword] = useState('')
+-  const [adminPassword, setAdminPassword] = useState('')
+-  const [confirmPassword, setConfirmPassword] = useState('')
++  const [fingerprint, setFingerprint] = useState('')
+   const [error, setError] = useState('')
+   const [busy, setBusy] = useState(false)
+@@ -16,9 +15,7 @@ export function Setup({ onSuccess, onSkip }: { onSuccess: () => void; onSkip: ()
+     event.preventDefault()
+     setError('')
+-    if (adminPassword !== confirmPassword) { setError('Passwords do not match.'); return }
+     setBusy(true)
+     try {
+-      await api('/api/setup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ gatewayHost, gatewayUser, gatewayPassword, adminPassword }) })
+-      await api('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: adminPassword }) })
++      await api('/api/setup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ gatewayHost, gatewayUser, gatewayPassword, fingerprint }) })
+       onSuccess()
+     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)) } finally { setBusy(false) }
+@@ -28,21 +25,17 @@ export function Setup({ onSuccess, onSkip }: { onSuccess: () => void; onSkip: ()
+     <form className="login-card setup-card" onSubmit={submit}>
+       <div className="login-logo"><img src={UNIFI_LOGO} alt="UniFi" /></div>
+-      <span className="eyebrow">First-time setup</span>
++      <span className="eyebrow">Home Assistant · Ersteinrichtung</span>
+       <h1>UniFi U5G Monitor</h1>
+-      <p>Connect your UniFi gateway and set an admin password to get started.</p>
++      <p>Gib den lokalen SSH-Zugang deines UniFi-Gateways ein. Das Gateway muss das U5G bereits verwalten.</p>
+ 
+-      <label className="input-with-icon"><Server size={16} /><input autoFocus value={gatewayHost} onChange={(e) => setGatewayHost(e.target.value)} placeholder="Gateway IP (e.g. 192.168.1.1)" required /></label>
++      <label className="input-with-icon"><Server size={16} /><input autoFocus value={gatewayHost} onChange={(e) => setGatewayHost(e.target.value)} placeholder="Gateway-IP, z. B. 192.168.1.1" required /></label>
+       <div className="setup-row">
+-        <label className="input-with-icon"><Server size={16} /><input value={gatewayUser} onChange={(e) => setGatewayUser(e.target.value)} placeholder="SSH username" required /></label>
+-        <label className="input-with-icon"><LockKeyhole size={16} /><input type="password" value={gatewayPassword} onChange={(e) => setGatewayPassword(e.target.value)} placeholder="Gateway SSH password" required /></label>
++        <label className="input-with-icon"><Server size={16} /><input value={gatewayUser} onChange={(e) => setGatewayUser(e.target.value)} placeholder="SSH-Benutzer" required /></label>
++        <label className="input-with-icon"><LockKeyhole size={16} /><input type="password" value={gatewayPassword} onChange={(e) => setGatewayPassword(e.target.value)} placeholder="SSH-Passwort" required /></label>
+       </div>
+-      <div className="setup-row">
+-        <label className="input-with-icon"><KeyRound size={16} /><input type="password" value={adminPassword} onChange={(e) => setAdminPassword(e.target.value)} placeholder="New admin password" minLength={4} required /></label>
+-        <label className="input-with-icon"><KeyRound size={16} /><input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} placeholder="Confirm password" minLength={4} required /></label>
+-      </div>
+-
++      <label className="input-with-icon"><KeyRound size={16} /><input value={fingerprint} onChange={(e) => setFingerprint(e.target.value)} placeholder="SSH-Fingerabdruck des Gateways (SHA256, optional)" /></label>
+       {error && <div className="notice danger">{error}</div>}
+-      <button className="btn primary" disabled={busy}>{busy ? 'Setting up…' : 'Finish setup'}</button>
+-      <small>You can change the modem, MQTT, and notification settings later. <button type="button" className="text-btn" onClick={onSkip}>Skip for now</button></small>
++      <button className="btn primary" disabled={busy}>{busy ? 'Speichere…' : 'Speichern und Dashboard öffnen'}</button>
++      <small>Kein UniFi-Cloud-Passwort verwenden. Die App speichert das SSH-Passwort lokal in ihren privaten App-Daten. Der Zugang zum Dashboard erfolgt über Home Assistant.</small>
+     </form>
+   </main>
+diff --git a/src/sms.tsx b/src/sms.tsx
+index 4b4d605..ce7557e 100644
+--- a/src/sms.tsx
++++ b/src/sms.tsx
+@@ -130,5 +130,5 @@ export function SmsView({ viewer, notify }: { viewer: boolean; notify: (tone: st
+       <div className="sms-main thread-pane">
+         {activeThread ? <>
+-          <header className="sms-toolbar"><div><h2>{activeThread.peer}</h2><span>{activeThread.messages.length} messages</span></div><a className="icon-btn" href="/api/export/sms.csv" title="Export CSV"><Download size={17} /></a><button className="icon-btn" onClick={load}><RefreshCw size={17} className={loading ? 'spin' : ''} /></button></header>
++          <header className="sms-toolbar"><div><h2>{activeThread.peer}</h2><span>{activeThread.messages.length} messages</span></div><a className="icon-btn" href="./api/export/sms.csv" title="Export CSV"><Download size={17} /></a><button className="icon-btn" onClick={load}><RefreshCw size={17} className={loading ? 'spin' : ''} /></button></header>
+           <div className="thread-messages">
+             {activeThread.messages.map((message) => <div key={message.id} className={`bubble-row ${message.direction}`}>
+diff --git a/src/views.tsx b/src/views.tsx
+index a2306e8..8790e7a 100644
+--- a/src/views.tsx
++++ b/src/views.tsx
+@@ -39,5 +39,5 @@ function quality(value?: number, good = -90, weak = -105) {
+ }
+ 
+-export function OverviewView(props: Common & { onNavigate: (tab: TabId) => void }) {
++export function OverviewView(props: Common & { smsEnabled?: boolean; onNavigate: (tab: TabId) => void }) {
+   const { status, history, events, onNavigate } = props
+   const radio = status?.radio
+@@ -45,5 +45,5 @@ export function OverviewView(props: Common & { onNavigate: (tab: TabId) => void
+   return <div className="view">
+     <section className="hero-panel"><img className="device-shot" src={U5G_DEVICE_IMAGE} alt="" /><div><span className="eyebrow">{radio?.operator || 'Cellular modem'}</span><h2>{status?.device?.modelDisplay || 'UniFi U5G'}</h2><p>{radio?.rat || '—'} · {radio?.band || 'no band'} · PCI {radio?.pci ?? '—'} · Cell {radio?.cellId ?? '—'}</p></div><div className={`signal-orb ${quality(radio?.nr?.rsrp ?? radio?.lte?.rsrp)}`}><Signal /><strong>{radio?.signalPercent ?? 0}%</strong><span>{radio?.mode || 'offline'}</span></div></section>
+-    <div className="metric-grid"><Metric label="Connection" value={status?.connected ? 'Online' : 'Offline'} note={`via UCG · ${status?.connection.latencyMs ?? '—'} ms`} tone={status?.connected ? 'ok' : 'danger'} /><Metric label="5G RSRP" value={radio?.nr?.rsrp != null ? `${radio.nr.rsrp} dBm` : '—'} note={`SINR ${radio?.nr?.snr ?? '—'} dB`} tone={quality(radio?.nr?.rsrp)} /><Metric label="LTE RSRP" value={radio?.lte?.rsrp != null ? `${radio.lte.rsrp} dBm` : '—'} note={`SINR ${radio?.lte?.snr ?? '—'} dB`} tone={quality(radio?.lte?.rsrp)} /><Metric label="SMS" value={status?.sms?.unread ?? 0} note={`${status?.sms?.inbox ?? 0} inbox · ${status?.sms?.outbox ?? 0} outbox`} tone={status?.sms?.failed ? 'warn' : 'ok'} /></div>
++    <div className="metric-grid"><Metric label="Connection" value={status?.connected ? 'Online' : 'Offline'} note={`via UCG · ${status?.connection.latencyMs ?? '—'} ms`} tone={status?.connected ? 'ok' : 'danger'} /><Metric label="5G RSRP" value={radio?.nr?.rsrp != null ? `${radio.nr.rsrp} dBm` : '—'} note={`SINR ${radio?.nr?.snr ?? '—'} dB`} tone={quality(radio?.nr?.rsrp)} /><Metric label="LTE RSRP" value={radio?.lte?.rsrp != null ? `${radio.lte.rsrp} dBm` : '—'} note={`SINR ${radio?.lte?.snr ?? '—'} dB`} tone={quality(radio?.lte?.rsrp)} />{props.smsEnabled ? <Metric label="SMS" value={status?.sms?.unread ?? 0} note={`${status?.sms?.inbox ?? 0} inbox · ${status?.sms?.outbox ?? 0} outbox`} tone={status?.sms?.failed ? 'warn' : 'ok'} /> : <Metric label="Operator" value={radio?.operator || '—'} note={radio?.band || '—'} />}</div>
+     <div className="grid two"><Card title="Signal history" icon={<Activity size={18} />} action={<button className="text-btn" onClick={() => onNavigate('signal')}>Details</button>}><div className="chart"><ResponsiveContainer width="100%" height="100%"><LineChart data={history}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="ts" tickFormatter={(v) => new Date(v).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} minTickGap={42} /><YAxis domain={[-125, -65]} /><Tooltip labelFormatter={(v) => new Date(v).toLocaleString()} /><Line type="monotone" dataKey="nrRsrp" name="5G RSRP" stroke="#62a9ff" dot={false} strokeWidth={2} /><Line type="monotone" dataKey="lteRsrp" name="LTE RSRP" stroke="#64d8a4" dot={false} strokeWidth={2} /></LineChart></ResponsiveContainer></div></Card><Card title="SIM & carrier" icon={<Smartphone size={18} />}><Rows rows={[["Carrier", sim?.carrier || radio?.operator], ["SIM slot", sim?.slot], ["Type", sim?.esim ? 'eSIM' : 'Nano SIM'], ["State", sim?.state], ["ICCID", sim?.iccidMasked], ["IMEI", sim?.imeiMasked], ["EID", sim?.eidMasked], ["APN", sim?.apn], ["Roaming", radio?.roaming]]} /></Card></div>
+     <div className="grid two"><Card title="WAN" icon={<Globe2 size={18} />}><Rows rows={[["Public IP", status?.wan?.publicIp], ["Provider", status?.wan?.isp], ["Gateway link", status?.wan?.ipv4], ["DNS", status?.wan?.dns?.join(', ')], ["MTU", status?.wan?.mtu]]} /></Card><Card title="Recent activity" icon={<RefreshCw size={18} />}><div className="event-list">{events.slice(-6).reverse().map((event) => <div className={`event ${event.level}`} key={`${event.id}-${event.ts}`}><i /><div><strong>{event.message}</strong><span>{new Date(event.ts).toLocaleString()} · {event.kind}</span></div></div>)}{events.length === 0 && <div className="empty">No events yet</div>}</div></Card></div>
+@@ -55,5 +55,5 @@ export function SignalView({ status, history }: Common) {
+   return <div className="view">
+     <div className="metric-grid six"><Metric label="Mode" value={radio?.mode || '—'} /><Metric label="Registration" value={radio?.registrationState || '—'} /><Metric label="Band" value={radio?.band || '—'} /><Metric label="Cell / PCI" value={`${radio?.cellId ?? '—'} / ${radio?.pci ?? '—'}`} /><Metric label="RX / TX channel" value={`${radio?.rxChannel ?? '—'} / ${radio?.txChannel ?? '—'}`} /><Metric label="Signal" value={`${radio?.signalPercent ?? 0}%`} /></div>
+-    <Card title="LTE and 5G radio history" icon={<Antenna size={18} />} action={<a className="text-btn" href="/api/export/metrics.csv?minutes=1440" title="Export CSV">Export CSV</a>}><div className="chart tall"><ResponsiveContainer width="100%" height="100%"><LineChart data={history}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="ts" tickFormatter={(v) => new Date(v).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} /><YAxis yAxisId="dbm" domain={[-130, -60]} /><YAxis yAxisId="db" orientation="right" domain={[-20, 40]} /><Tooltip labelFormatter={(v) => new Date(v).toLocaleString()} /><Line yAxisId="dbm" dataKey="nrRsrp" name="5G RSRP" stroke="#62a9ff" dot={false} strokeWidth={2} /><Line yAxisId="dbm" dataKey="lteRsrp" name="LTE RSRP" stroke="#64d8a4" dot={false} strokeWidth={2} /><Line yAxisId="db" dataKey="nrSnr" name="5G SINR" stroke="#d49bff" dot={false} /><Line yAxisId="db" dataKey="lteSnr" name="LTE SINR" stroke="#ffc56a" dot={false} /></LineChart></ResponsiveContainer></div></Card>
++    <Card title="LTE and 5G radio history" icon={<Antenna size={18} />} action={<a className="text-btn" href="./api/export/metrics.csv?minutes=1440" title="Export CSV">Export CSV</a>}><div className="chart tall"><ResponsiveContainer width="100%" height="100%"><LineChart data={history}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="ts" tickFormatter={(v) => new Date(v).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} /><YAxis yAxisId="dbm" domain={[-130, -60]} /><YAxis yAxisId="db" orientation="right" domain={[-20, 40]} /><Tooltip labelFormatter={(v) => new Date(v).toLocaleString()} /><Line yAxisId="dbm" dataKey="nrRsrp" name="5G RSRP" stroke="#62a9ff" dot={false} strokeWidth={2} /><Line yAxisId="dbm" dataKey="lteRsrp" name="LTE RSRP" stroke="#64d8a4" dot={false} strokeWidth={2} /><Line yAxisId="db" dataKey="nrSnr" name="5G SINR" stroke="#d49bff" dot={false} /><Line yAxisId="db" dataKey="lteSnr" name="LTE SINR" stroke="#ffc56a" dot={false} /></LineChart></ResponsiveContainer></div></Card>
+     <div className="grid two"><Card title="Current measurements" icon={<Signal size={18} />}><div className="metric-grid"><Metric label="5G RSRP" value={`${radio?.nr?.rsrp ?? '—'} dBm`} tone={quality(radio?.nr?.rsrp)} /><Metric label="5G RSRQ" value={`${radio?.nr?.rsrq ?? '—'} dB`} /><Metric label="5G SINR" value={`${radio?.nr?.snr ?? '—'} dB`} /><Metric label="LTE RSRP" value={`${radio?.lte?.rsrp ?? '—'} dBm`} tone={quality(radio?.lte?.rsrp)} /><Metric label="LTE RSRQ" value={`${radio?.lte?.rsrq ?? '—'} dB`} /><Metric label="LTE RSSI / SINR" value={`${radio?.lte?.rssi ?? '—'} / ${radio?.lte?.snr ?? '—'} dB`} /></div></Card><Card title="Registration & mode" icon={<RadioTower size={18} />}><Rows rows={[["RAT", radio?.rat], ["Active mode", radio?.mode], ["5G SA mode", radio?.saMode], ["Current SIM slot", radio?.currentSlot], ["MCC / MNC", `${radio?.mcc ?? '—'} / ${radio?.mnc ?? '—'}`], ["Home PLMN serving", radio?.homePlmnServing], ["Home PLMN denied", radio?.homePlmnDenied], ["Coverage", radio?.coverage], ["Roaming", radio?.roaming]]} /></Card></div>
+     <Card title="Carrier aggregation — every active carrier" icon={<Network size={18} />}><div className="carrier-list">{radio?.lteCa?.map((carrier, index) => <div className="carrier" key={`lte-${index}`}><span>{carrier.primary ? 'LTE primary' : `LTE carrier ${index + 1}`}</span><strong>B{carrier.band} · DL {carrier.dl_bw_mhz ?? '—'} / UL {carrier.ul_bw_mhz ?? '—'} MHz</strong><small>DL EARFCN {carrier.dl_earfcn ?? '—'} · UL EARFCN {carrier.ul_earfcn ?? '—'}</small></div>)}{radio?.nrCa?.map((carrier, index) => <div className="carrier nr" key={`nr-${index}`}><span>{carrier.primary ? '5G primary' : `5G carrier ${index + 1}`}</span><strong>n{carrier.band} · DL {carrier.dl_bw_mhz ?? '—'} / UL {carrier.ul_bw_mhz ?? '—'} MHz</strong><small>DL ARFCN {carrier.dl_arfcn ?? '—'} · UL ARFCN {carrier.ul_arfcn ?? '—'}</small></div>)}{!radio?.lteCa?.length && !radio?.nrCa?.length && <div className="empty">No carrier data</div>}</div></Card>
+@@ -77,5 +77,5 @@ export function SystemView({ status, viewer, notify }: Common) {
+   const [health, setHealth] = useState<any>(null)
+   useEffect(() => { void api('/api/admin/health').then(setHealth).catch(() => undefined) }, [])
+-  async function download() { window.open('/api/admin/diagnostics', '_blank') }
++  async function download() { window.open('./api/admin/diagnostics', '_blank') }
+   async function compact() { try { await api('/api/admin/compact', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); notify('ok', 'Database compacted') } catch (error) { notify('danger', String(error)) } }
+   return <div className="view">
+diff --git a/vite.config.ts b/vite.config.ts
+index afbc811..97d324a 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -5,4 +5,5 @@ import tailwindcss from '@tailwindcss/vite'
+ 
+ export default defineConfig({
++  base: './',
+   resolve: {
+     alias: {

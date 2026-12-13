@@ -1,0 +1,20 @@
+name: "UniFi U5G Monitor"
+version: "0.4.0-1"
+slug: unifi_u5g
+description: "LTE- und 5G-Dashboard für UniFi U5G, U5G Max und U5G Max Outdoor."
+url: "https://github.com/robotsox/unifi-u5g-monitor"
+arch:
+  - aarch64
+  - amd64
+startup: application
+boot: auto
+init: true
+ingress: true
+ingress_port: 8513
+panel_icon: mdi:radio-tower
+panel_title: "UniFi U5G"
+panel_admin: true
+options:
+  sms_enabled: false
+schema:
+  sms_enabled: bool

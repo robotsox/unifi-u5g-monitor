@@ -83,7 +83,7 @@ index 7e59ef7..60aba3f 100644
  }
  
 diff --git a/server/index.ts b/server/index.ts
-index 11e296e..6aed27b 100644
+index 11e296e..1e1d129 100644
 --- a/server/index.ts
 +++ b/server/index.ts
 @@ -4,7 +4,6 @@ import websocket from "@fastify/websocket";
@@ -101,21 +101,31 @@ index 11e296e..6aed27b 100644
 +  if (!smsEnabled) throw new Error("SMS disabled in Home Assistant");
    const message = createOutgoing(peer, text, source);
    updateOutgoing(message.id, "sending");
-@@ -67,5 +67,5 @@ const automationActions = { send: async (number: string, text: string) => {
+@@ -66,9 +66,14 @@ const automationActions = { send: async (number: string, text: string) => {
+ } };
  
- async function poll() {
+-async function poll() {
 -  if (polling) return currentStatus;
-+  if (config.auth.seededDefault || polling) return currentStatus;
++let authPaused = false;
++async function poll(manual = false) {
++  if ((!manual && authPaused) || config.auth.seededDefault || polling) return currentStatus;
    polling = true;
    try {
-@@ -78,5 +78,5 @@ async function poll() {
+     const status = await collectU5gStatus();
++    authPaused = !!status.connectionError?.includes("All configured authentication methods failed");
++    if (authPaused) {
++      status.connectionError = status.connectionError?.replace("All configured authentication methods failed", "SSH-Anmeldung abgelehnt. Automatische Abfragen pausiert. Zugangsdaten prüfen und speichern oder manuell aktualisieren.");
++    }
+     status.sms = smsCounts();
+     currentStatus = status;
+@@ -78,5 +83,5 @@ async function poll() {
      }
      lastConnectionState = status.connected;
 -    if (status.connected) {
 +    if (smsEnabled && status.connected) {
        try {
          const messages = await readModemSms();
-@@ -105,66 +105,27 @@ async function poll() {
+@@ -105,66 +110,27 @@ async function poll() {
  }
  
 -type Session = { role: "admin" | "viewer"; expires: number };
@@ -178,15 +188,15 @@ index 11e296e..6aed27b 100644
 -  const secure = request.headers["x-forwarded-proto"] === "https";
 -  reply.header("set-cookie", `u5g_sess=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.floor(SESSION_MS / 1000)}${secure ? "; Secure" : ""}`);
 -  return { ok: true, role };
- });
- 
+-});
+-
 -app.post("/api/logout", async (request, reply) => {
 -  const token = (request.headers.cookie ?? "").match(/(?:^|;\s*)u5g_sess=([a-f0-9]+)/)?.[1];
 -  if (token) sessions.delete(token);
 -  reply.header("set-cookie", "u5g_sess=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
 -  return { ok: true };
--});
--
+ });
+ 
 -app.get("/api/auth", async (request) => {
 -  const active = session(request);
 -  return { enabled: config.auth.enabled, authenticated: Boolean(active), role: active?.role ?? null, seededDefault: config.auth.seededDefault };
@@ -197,7 +207,7 @@ index 11e296e..6aed27b 100644
 +}));
  
  const setupSchema = z.object({
-@@ -172,16 +133,17 @@ const setupSchema = z.object({
+@@ -172,22 +138,35 @@ const setupSchema = z.object({
    gatewayUser: z.string().trim().min(1).default("root"),
    gatewayPassword: z.string().min(1),
 -  adminPassword: z.string().min(4),
@@ -219,14 +229,34 @@ index 11e296e..6aed27b 100644
 +  void poll();
    return { ok: true };
  });
-@@ -256,6 +218,4 @@ app.put("/api/settings", async (request, reply) => {
+ 
+ app.get("/api/status", async () => currentStatus ?? { checkedAt: new Date().toISOString(), connected: false, connection: { gatewayHost: config.connection.gateway.host, modemHost: config.connection.modem.host, mode: "ssh-jump" }, sms: smsCounts() });
+-app.post("/api/actions/refresh", async () => poll());
+-app.post("/api/connection/test", async () => testConnection());
++app.post("/api/actions/refresh", async () => poll(true));
++app.post("/api/connection/test", async () => {
++  try {
++    const result = await testConnection();
++    if (authPaused) {
++      authPaused = false;
++      void poll();
++    }
++    return result;
++  } catch (error) {
++    const message = error instanceof Error ? error.message : "SSH-Verbindung fehlgeschlagen";
++    return { ok: false, message: message.replace("All configured authentication methods failed", "SSH-Anmeldung abgelehnt.") };
++  }
++});
+ app.get("/api/history", async (request) => history(Math.min(43200, Math.max(5, Number((request.query as { minutes?: string }).minutes ?? 60) || 60))));
+ app.get("/api/events", async (request) => listEvents(Math.min(500, Math.max(1, Number((request.query as { limit?: string }).limit ?? 200) || 200))));
+@@ -256,6 +235,4 @@ app.put("/api/settings", async (request, reply) => {
    try {
      if (body.server) {
 -      if (body.server.host) config.server.host = String(body.server.host);
 -      if (body.server.port) config.server.port = Math.min(65535, Math.max(1024, Number(body.server.port)));
        if (body.server.pollIntervalMs) config.server.pollIntervalMs = Math.min(300000, Math.max(5000, Number(body.server.pollIntervalMs)));
      }
-@@ -270,10 +230,4 @@ app.put("/api/settings", async (request, reply) => {
+@@ -270,10 +247,4 @@ app.put("/api/settings", async (request, reply) => {
        if (kind === "modem" && ["unifi", "manual"].includes(incoming.authMode)) config.connection.modem.authMode = incoming.authMode;
      }
 -    if (body.auth) {
@@ -237,7 +267,13 @@ index 11e296e..6aed27b 100644
 -    }
      if (body.retention) Object.assign(config.retention, body.retention);
      if (body.notifications) {
-@@ -346,16 +300,8 @@ if (existsSync(distDir)) {
+@@ -288,4 +259,5 @@ app.put("/api/settings", async (request, reply) => {
+     saveConfig();
+     if (body.mqtt) applyMqtt();
++    if (authPaused && body.connection) void poll(true);
+     emitEvent({ ts: new Date().toISOString(), level: "action", kind: "settings", message: "Settings updated" });
+     return publicConfig();
+@@ -346,16 +318,8 @@ if (existsSync(distDir)) {
  cleanup();
  applyMqtt();
 -await poll();
@@ -256,6 +292,30 @@ index 11e296e..6aed27b 100644
 -
  await app.listen({ host: config.server.host, port: config.server.port });
  console.log(`UniFi U5G Monitor listening on http://${config.server.host}:${config.server.port}`);
+diff --git a/server/ssh-jump.ts b/server/ssh-jump.ts
+index 7c1dcb7..f0425be 100644
+--- a/server/ssh-jump.ts
++++ b/server/ssh-jump.ts
+@@ -41,5 +41,11 @@ function connect(target: SshTarget, sock?: ClientChannel, kind: "gateway" | "mod
+     });
+     client.once("ready", () => resolve(client));
+-    client.once("error", reject);
++    client.once("error", (error) => {
++      const stage = kind === "gateway" ? "Home Assistant → Gateway" : "Gateway → U5G";
++      const message = error.message === "Timed out while waiting for handshake"
++        ? "SSH nach 10 Sekunden nicht bereit. Adresse, Erreichbarkeit und SSH-Dienst prüfen."
++        : error.message;
++      reject(new Error(stage + ": " + message));
++    });
+     client.connect(connectConfig(target, sock, kind));
+   });
+@@ -93,5 +99,5 @@ export async function withJump<T>(gatewayTarget: SshTarget, modemTarget: SshTarg
+         clearTimeout(timer);
+         if (timedOut) { stream?.end(); return; }
+-        if (error) reject(error);
++        if (error) reject(new Error("Gateway → U5G (Tunnel): " + error.message));
+         else resolve(stream);
+       });
 diff --git a/server/u5g.ts b/server/u5g.ts
 index ee932a4..9f63133 100644
 --- a/server/u5g.ts

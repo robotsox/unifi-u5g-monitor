@@ -1,5 +1,5 @@
 name: "UniFi U5G Monitor"
-version: "0.4.0-1"
+version: "0.4.0-2"
 slug: unifi_u5g
 description: "LTE- und 5G-Dashboard für UniFi U5G, U5G Max und U5G Max Outdoor."
 url: "https://github.com/robotsox/unifi-u5g-monitor"

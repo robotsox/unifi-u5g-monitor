@@ -35,6 +35,14 @@ if (process.argv[2] === 'first') {
   assert((await send('/api/history')).json().length >= 2)
 }
 assert.equal(statSync(process.env.U5G_DATA_DIR + '/settings.json').mode & 0o777, 0o600)
+const discovery = await send('/api/discovery')
+assert.equal(discovery.statusCode, 200)
+assert.equal(discovery.json().enabled, false)
+assert.equal((await send('/api/discovery',{method:'POST',payload:{action:'disable'}})).statusCode,400)
+const intent = { ...headers, 'x-u5g-intent':'discovery' }
+const bad = await send('/api/discovery',{method:'POST', headers:intent, payload:{action:'enable',profile:{key:'redaction-check'}}})
+assert.equal(bad.statusCode,400)
+assert(!bad.body.includes('redaction-check'))
 const settings = await send('/api/settings')
 assert.equal(settings.json().connection.gateway.passwordSet, true)
 assert(!settings.body.includes('fake-test-value'))

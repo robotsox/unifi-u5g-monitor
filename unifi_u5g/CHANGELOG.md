@@ -1,3 +1,9 @@
+## 0.4.0-5
+
+- Automatische Modem-IP über die lokale UniFi Network API oder die Nachbartabelle des SSH-Gateways. Aktivierung unter **Settings → Connection → IP-Erkennung einrichten**.
+- Die App sucht per MAC-Adresse, prüft den SSH-Fingerabdruck und fragt bei einem Verbindungsfehler sofort erneut ab. Standardintervall 60 Sekunden.
+- Bestehende Installationen behalten ihre bisherigen Einstellungen. Die automatische Erkennung wird erst nach erfolgreicher Prüfung aktiviert.
+
 ## 0.4.0-4
 
 - Bandwahl auch bei erweiterten oder leeren Modusangaben des U5G Max auslesen. Die App sichert den gemeldeten Modus unverändert für die Wiederherstellung.

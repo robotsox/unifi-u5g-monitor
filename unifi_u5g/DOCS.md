@@ -13,6 +13,21 @@
 3. Wähle **Speichern und Dashboard öffnen**. Die App fragt das Gateway standardmäßig alle zehn Sekunden ab. Warte auf **Connected** und die Signalwerte. **Live** allein bestätigt nur die Verbindung zwischen Browser und App.
 4. Bei **Offline** öffne **Settings → Connection**. Prüfe IP, Port und Benutzer des Gateways. Das U5G wird über das Gateway angesprochen. Bei **UniFi managed credentials** versucht der Monitor die Geräteverbindung über den lokalen UniFi-Controller zu ermitteln. Das hängt vom Gateway und seiner Firmware ab. Falls nötig, unter **U5G device** die Modem-IP und die eigenen **Manual SSH credentials** des Geräts eintragen. Änderungen erst über **Save settings** speichern, dann **Test connection** wählen.
 
+## Dynamische Modem-IP ab 0.4.0-5
+
+Öffne **Settings → Connection → IP-Erkennung einrichten**. Die automatische Erkennung ist optional und unabhängig von der Wahl der SSH-Zugangsdaten. Speichere Änderungen an den SSH-Zugangsdaten vorher über **Save settings**. Bei einem separaten Network Server verwende die manuellen SSH-Gerätedaten. Das Feld **Host (manuell)** bleibt für den manuellen Betrieb gespeichert.
+
+1. Prüfe bei bestehender Verbindung die vorgeschlagene Modem-MAC und den SSH-Fingerabdruck (SHA256) anhand des vertrauten U5G. Bei einem neuen Hostschlüssel nach einem Reset die Identität erneut prüfen. Bei fehlender Verbindung kannst du beide Werte selbst eintragen.
+2. Wähle eine Quelle.
+   - **Gateway** liest die IPv4-Nachbartabelle über den bereits eingerichteten SSH-Zugang. **MAC vom Gateway lesen** übernimmt bei laufender Verbindung die Ethernet-MAC zur derzeitigen Modem-IP. Diese kann von der Geräte-MAC abweichen. Die Tabelle muss das U5G enthalten. Bei mehreren Adressen wird ein einziger aktuell erreichbarer Eintrag bevorzugt.
+   - **UniFi Network · API** verwendet die Geräte-MAC aus UniFi und einen lokalen HTTPS-Controller mit API-Key. Lege unter **UniFi Network → Integrations** einen Schlüssel mit möglichst geringen Leserechten für Standorte und Geräte an. Trage den Schlüssel ausschließlich hier in der App ein. Gib den lokalen Host und ggf. Port an, z. B. `https://unifi.lan`. Mit UniFi OS nutzt die App `/proxy/network/integration/v1`, sonst `/integration/v1`. Optional kannst du den Standort per Name oder ID auswählen. Die API muss das adoptierte U5G mit Status ONLINE und seiner IPv4-Adresse liefern. Bei einem selbst signierten Zertifikat den separat überprüften SHA256-Fingerabdruck des Serverzertifikats eintragen. Bei Zertifikatswechsel erneut prüfen und den Key neu eingeben.
+3. **IP ermitteln** liest nur die Zuordnung. Prüfe das Ergebnis in der UniFi-Geräteliste beim U5G. Die WAN-Adresse des Routers kann abweichen.
+4. **Prüfen und aktivieren** testet den SSH-Hostschlüssel, die Anmeldung und das Gerätemodell. Erst danach wird die Einstellung getrennt von **Save settings** gespeichert. Die Seitenleiste zeigt die erkannte IP nach der nächsten Abfrage. Die automatische Bandfixierung verwendet dieselbe Erkennung.
+
+Bei jeder Verbindung prüft die App das Alter der Zuordnung (15–900 Sekunden, standardmäßig 60). Bei fehlgeschlagenem Tunnelaufbau fragt sie sofort erneut ab und versucht bei einer anderen IP einmal, die Verbindung aufzubauen. Bereits gestartete Modembefehle werden dabei nie wiederholt. Bei abgewiesener Anmeldung pausiert die automatische Statusabfrage. Bei fehlender Zuordnung oder falschem SSH-Schlüssel bleibt das Gerät offline. Es gibt keinen automatischen Wechsel auf den manuellen Host.
+
+**Automatik deaktivieren** löscht die gespeicherte Zuordnung samt API-Key und verwendet wieder die bisherige manuelle Konfiguration. Prüfe deren Host vor dem Deaktivieren. Der API-Key liegt bei der API-Variante im privaten App-Datenbereich in `/data/u5g/discovery.json` und kann Bestandteil einer Sicherung sein. Die App liefert den gespeicherten Key nicht an den Browser zurück.
+
 ## Bänder am U5G Max auswählen
 
 Öffne **UniFi U5G → Bänder**. Oben siehst du das aktuell genutzte Band. **Am Modem eingestellt** zeigt die erlaubten Bänder. **Neu einlesen** aktualisiert diese Werte und verwirft den Entwurf. Die Anzeige allein ändert keine Funkparameter.
